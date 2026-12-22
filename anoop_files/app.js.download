@@ -1,0 +1,369 @@
+/* CM-KAMAL progressive enhancements. Everything is also enforced on the server.
+   Kept in an external file so the Content-Security-Policy can forbid inline script. */
+(function () {
+  'use strict';
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+
+  // Text size A- / A / A+
+  var size = parseInt(localStorage.getItem('kamal-font') || '100', 10);
+  var applySize = function () { document.documentElement.style.fontSize = size + '%'; };
+  applySize();
+  $$('[data-font]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var d = parseInt(b.getAttribute('data-font'), 10);
+      size = d ? Math.min(125, Math.max(85, size + d * 10)) : 100;
+      localStorage.setItem('kamal-font', String(size));
+      applySize();
+    });
+  });
+
+  // Hide no-JS fallback buttons and submit them automatically on change instead.
+  $$('.js-hide').forEach(function (el) { el.classList.add('d-none'); });
+  $$('[data-autosubmit]').forEach(function (el) {
+    el.addEventListener('change', function () {
+      var target = document.getElementById(el.getAttribute('data-autosubmit'));
+      if (target) target.click();
+    });
+  });
+
+  // Captcha refresh: asks the server for a brand new image.
+  $$('[data-captcha-refresh]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var img = document.getElementById(b.getAttribute('data-captcha-refresh'));
+      if (!img) return;
+      var base = img.getAttribute('src').split('&t=')[0];
+      img.setAttribute('src', base + '&t=' + Date.now());
+      var input = document.getElementById(b.getAttribute('data-captcha-input'));
+      if (input) { input.value = ''; input.focus(); }
+    });
+  });
+
+  // AJAX text captcha loader / refresher for [data-captcha-url] labels (Aavedan.aspx, Login.aspx & Status.aspx)
+  window.GetCaptcha = function (clearInput, target) {
+    var lbl = null;
+    if (typeof target === 'string' && target) {
+      lbl = document.getElementById(target);
+    } else if (target && target.nodeType === 1) {
+      lbl = target.getAttribute('data-captcha-url')
+        ? target
+        : document.getElementById(target.getAttribute('data-captcha-target') || '');
+    }
+    if (!lbl) {
+      lbl = document.getElementById('lblCaptcha');
+    }
+    if (!lbl) return Promise.resolve();
+    var url = lbl.getAttribute('data-captcha-url');
+    if (!url) return Promise.resolve();
+
+    var qIdx = url.indexOf('?');
+    var formParts = [];
+    if (qIdx >= 0) {
+      var pairs = url.substring(qIdx + 1).split('&');
+      for (var i = 0; i < pairs.length; i++) {
+        if (pairs[i]) formParts.push(pairs[i]);
+      }
+    }
+
+    return fetch(url + (qIdx >= 0 ? '&' : '?') + 't=' + Date.now(), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+      },
+      body: formParts.join('&')
+    })
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        if (data && data.length > 0 && data[0].captcha) {
+          lbl.textContent = data[0].captcha;
+        } else {
+          lbl.textContent = 'Refresh';
+        }
+        var inputId = lbl.getAttribute('data-captcha-input');
+        var box = inputId ? document.getElementById(inputId) : document.querySelector('[id$="_txtCaptcha"], #txtCaptcha');
+        if (clearInput && box) {
+          box.value = '';
+          box.focus();
+        }
+        if (typeof CustomEvent === 'function') {
+          lbl.dispatchEvent(new CustomEvent('captcha:loaded', { bubbles: true }));
+        }
+      })
+      .catch(function (err) {
+        lbl.textContent = 'Refresh';
+        if (typeof CustomEvent === 'function') {
+          lbl.dispatchEvent(new CustomEvent('captcha:loaded', { bubbles: true }));
+        }
+        if (window.console) console.log(err);
+      });
+  };
+
+  function setGateButtonEnabled(btn, enabled) {
+    if (!btn) return;
+    if (enabled) {
+      btn.disabled = false;
+      btn.removeAttribute('disabled');
+      btn.classList.remove('disabled', 'btn-secondary');
+      btn.classList.add('btn-navy');
+    } else {
+      btn.disabled = true;
+      btn.setAttribute('disabled', 'disabled');
+      btn.classList.remove('btn-navy');
+      btn.classList.add('btn-secondary');
+    }
+  }
+
+  function resolveCaptchaBox(lbl) {
+    var inputId = lbl.getAttribute('data-captcha-input');
+    return inputId ? document.getElementById(inputId) : document.querySelector('[id$="_txtCaptcha"], #txtCaptcha');
+  }
+
+  function findCaptchaLabelForBox(inputEl) {
+    if (!inputEl) return null;
+    var labels = $$('[data-captcha-url]');
+    for (var i = 0; i < labels.length; i++) {
+      if (resolveCaptchaBox(labels[i]) === inputEl) return labels[i];
+    }
+    return null;
+  }
+
+  function syncCaptchaLabel(lbl, isChangeEvent) {
+    if (!lbl) return;
+    var box = resolveCaptchaBox(lbl);
+    if (!box) return;
+
+    var btnId = lbl.getAttribute('data-captcha-otp-btn');
+    var errId = lbl.getAttribute('data-captcha-err');
+    var btn = btnId ? document.getElementById(btnId) : null;
+    var errEl = errId ? document.getElementById(errId) : null;
+
+    var raw = box.value || '';
+    var clean = raw.replace(/[^0-9]/g, '');
+    if (clean.length > 3) clean = clean.slice(0, 3);
+    if (clean !== raw) box.value = clean;
+
+    var locked = box.disabled || !!(box.closest && box.closest('[data-locked="1"]'));
+    var labelText = (lbl.textContent || '').trim();
+    var mathMatch = /^(\d+)\s*\+\s*(\d+)$/.exec(labelText);
+    var expected = mathMatch ? String(parseInt(mathMatch[1], 10) + parseInt(mathMatch[2], 10)) : '';
+    var hasValidCaptcha = expected.length > 0;
+
+    var clearErr = function () {
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('d-none');
+      }
+    };
+    var showErr = function (msg) {
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.remove('d-none');
+      }
+    };
+
+    if (locked || !hasValidCaptcha || clean.length === 0) {
+      if (btn) setGateButtonEnabled(btn, false);
+      box.classList.remove('is-valid', 'is-invalid');
+      clearErr();
+      return;
+    }
+
+    if (clean === expected) {
+      if (btn) setGateButtonEnabled(btn, true);
+      box.classList.remove('is-invalid');
+      box.classList.add('is-valid');
+      clearErr();
+    } else if (clean.length < expected.length && !isChangeEvent) {
+      if (btn) setGateButtonEnabled(btn, false);
+      box.classList.remove('is-valid', 'is-invalid');
+      clearErr();
+    } else {
+      if (btn) setGateButtonEnabled(btn, false);
+      box.classList.remove('is-valid');
+      box.classList.add('is-invalid');
+      showErr('कैप्चा मेल नहीं खा रहा है। कृपया सही उत्तर दर्ज करें।');
+    }
+  }
+
+  window.syncAllCaptchaGates = function () {
+    $$('[data-captcha-url]').forEach(function (lbl) {
+      syncCaptchaLabel(lbl, false);
+    });
+  };
+
+  function bindAllCaptchaTextBoxes() {
+    document.addEventListener('input', function (e) {
+      var lbl = findCaptchaLabelForBox(e.target);
+      if (lbl) syncCaptchaLabel(lbl, false);
+    });
+    document.addEventListener('keyup', function (e) {
+      var lbl = findCaptchaLabelForBox(e.target);
+      if (lbl) syncCaptchaLabel(lbl, false);
+    });
+    document.addEventListener('change', function (e) {
+      var lbl = findCaptchaLabelForBox(e.target);
+      if (lbl) syncCaptchaLabel(lbl, true);
+    });
+    document.addEventListener('captcha:loaded', function (e) {
+      if (e.target && e.target.hasAttribute && e.target.hasAttribute('data-captcha-url')) {
+        syncCaptchaLabel(e.target, false);
+      }
+    });
+    window.syncAllCaptchaGates();
+  }
+
+  function loadAllCaptchas() {
+    var chain = Promise.resolve();
+    $$('[data-captcha-url]').forEach(function (lbl) {
+      chain = chain.then(function () {
+        return window.GetCaptcha(false, lbl);
+      });
+    });
+  }
+
+  if (document.querySelector('[data-captcha-url]')) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function () {
+        bindAllCaptchaTextBoxes();
+        loadAllCaptchas();
+      });
+    } else {
+      bindAllCaptchaTextBoxes();
+      loadAllCaptchas();
+    }
+  }
+
+  // OTP countdown timers.
+  function initCountdowns() {
+    $$('[data-countdown]').forEach(function (el) {
+      if (typeof el._syncCountdown === 'function') {
+        el._syncCountdown();
+        return;
+      }
+
+      var initial = parseInt(el.getAttribute('data-countdown'), 10);
+      if (isNaN(initial) || initial < 0) initial = 0;
+      var targetId = el.getAttribute('data-resend-target');
+      var resendBtn = targetId ? document.getElementById(targetId) : null;
+      var endAt = Date.now() + initial * 1000;
+      var timerId = null;
+
+      var syncResend = function (secLeft) {
+        if (!resendBtn) return;
+        if (secLeft > 0) {
+          resendBtn.disabled = true;
+          resendBtn.setAttribute('disabled', 'disabled');
+          resendBtn.classList.add('disabled');
+          if (resendBtn.classList.contains('btn-navy')) {
+            resendBtn.classList.remove('btn-navy');
+            resendBtn.classList.add('btn-secondary');
+          }
+        } else {
+          if (resendBtn.closest && resendBtn.closest('[data-locked="1"]')) return;
+          resendBtn.disabled = false;
+          resendBtn.removeAttribute('disabled');
+          resendBtn.classList.remove('disabled');
+          if (resendBtn.classList.contains('btn-secondary') && !resendBtn.classList.contains('btn-warning')) {
+            resendBtn.classList.remove('btn-secondary');
+            resendBtn.classList.add('btn-navy');
+          }
+        }
+      };
+
+      var getLeft = function () {
+        if (initial <= 0) return 0;
+        var msLeft = endAt - Date.now();
+        return msLeft > 0 ? Math.ceil(msLeft / 1000) : 0;
+      };
+
+      var draw = function () {
+        var secLeft = getLeft();
+        var m = Math.floor(secLeft / 60);
+        var s = secLeft % 60;
+        el.textContent = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+        syncResend(secLeft);
+        if (secLeft <= 0 && timerId !== null) {
+          clearInterval(timerId);
+          timerId = null;
+        }
+      };
+
+      el._syncCountdown = draw;
+      draw();
+      if (initial > 0) {
+        timerId = setInterval(draw, 1000);
+        document.addEventListener('visibilitychange', function () {
+          if (!document.hidden && timerId !== null) draw();
+        });
+      }
+    });
+  }
+  initCountdowns();
+    // Show / hide password toggle outside loginBox (login.js handles #loginBox)
+    $$('[data-toggle-password]').forEach(function (btn) {
+        if (btn.closest && btn.closest('#loginBox')) return;
+        btn.addEventListener('click', function () {
+            var target = document.getElementById(btn.getAttribute('data-toggle-password'));
+            if (!target) return;
+            var show = target.type === 'password';
+            target.type = show ? 'text' : 'password';
+            var icon = btn.querySelector('i');
+            if (icon) icon.className = show ? 'bi bi-eye-slash' : 'bi bi-eye';
+        });
+    });
+
+  // Show / hide masked Aadhaar input.
+  $$('[data-toggle-mask]').forEach(function (cb) {
+    cb.addEventListener('change', function () {
+      var input = document.getElementById(cb.getAttribute('data-toggle-mask'));
+      if (input) input.type = cb.checked ? 'text' : 'password';
+    });
+  });
+
+  // Enable a button only when every checkbox of a group is ticked.
+  $$('[data-requires-all]').forEach(function (btn) {
+    var group = btn.getAttribute('data-requires-all');
+    var boxes = $$('[data-group="' + group + '"] input[type=checkbox]');
+    var update = function () { btn.disabled = boxes.some(function (c) { return !c.checked; }); };
+    boxes.forEach(function (c) { c.addEventListener('change', update); });
+    update();
+  });
+
+  // Enable a button only when at least one checkbox of a group is ticked.
+  $$('[data-requires-any]').forEach(function (btn) {
+    var group = btn.getAttribute('data-requires-any');
+    var boxes = $$('[data-group="' + group + '"] input[type=checkbox]');
+    var update = function () { btn.disabled = !boxes.some(function (c) { return c.checked; }); };
+    boxes.forEach(function (c) { c.addEventListener('change', update); });
+    update();
+  });
+
+  // Print / PDF
+  $$('[data-print]').forEach(function (b) { b.addEventListener('click', function () { window.print(); }); });
+
+  // Prevent double submission of forms (only on full form submit, not UpdatePanel async postbacks).
+  // Validation fail ho (ya submit roka gaya ho) to buttons band NAHI karte, warna user sudhaar kar dobara nahi daba paata.
+  $$('form').forEach(function (f) {
+    f.addEventListener('submit', function (e) {
+      if (e.defaultPrevented) return;
+      if (typeof window.Page_IsValid !== 'undefined' && window.Page_IsValid === false) return;
+      if (window.Sys && Sys.WebForms && Sys.WebForms.PageRequestManager) {
+        var prm = Sys.WebForms.PageRequestManager.getInstance();
+        if (prm && prm.get_isInAsyncPostBack && prm.get_isInAsyncPostBack()) return;
+      }
+      setTimeout(function () { $$('input[type=submit],button[type=submit]', f).forEach(function (b) { b.classList.add('disabled'); }); }, 0);
+    });
+  });
+
+  if (window.Sys && Sys.WebForms && Sys.WebForms.PageRequestManager) {
+    Sys.WebForms.PageRequestManager.getInstance().add_endRequest(function () {
+      $$('input[type=submit].disabled,button[type=submit].disabled').forEach(function (b) {
+        if (!b.disabled) b.classList.remove('disabled');
+      });
+      initCountdowns();
+    });
+  }
+})();

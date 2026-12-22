@@ -1,0 +1,1220 @@
+/* Ek page wala aavedan form (Apply/Aavedan.aspx).
+   1) Lamba form hai, isliye button dabane ke baad page usi section par khulta hai
+      jahan kaam ho raha tha (server data-focus-step me section ka id bhejta hai).
+   2) asp:CustomValidator ke client-side jaanch functions (server par BAL dobara jaanchta hai).
+      Validator ke span par data-check="id1,id2,..." me checkbox / radio ke id hote hain. */
+
+// Saare checkbox tick hon (sahmati, 6 ghoshnaayein)
+function kamalAllChecked(source, args) {
+    args.IsValid = kamalBoxes(source).every(function (b) { return b.checked; });
+}
+
+// Kam se kam ek chuna ho (kshetra, vaivahik sthiti, varg)
+function kamalAnyChecked(source, args) {
+    args.IsValid = kamalBoxes(source).some(function (b) { return b.checked; });
+}
+
+// "हाँ" chuna ho to EPIC 10 se 17 akshar/ank ka ho, aur 10 hone par ABC1234567 format me ho
+function kamalEpic(source, args) {
+    var yes = document.querySelector('#rblEpicAvailable input[type="radio"][value="Yes"]');
+    var box = document.getElementById("txtEpic");
+    if (!yes || !yes.checked || !box) { args.IsValid = true; return; }
+    var epic = box.value.replace(/[\s-]/g, "");
+    if (epic.length < 10 || epic.length > 17) { args.IsValid = false; return; }
+    args.IsValid = epic.length !== 10 || /^[A-Za-z]{3}[0-9]{7}$/.test(epic);
+}
+
+function kamalBoxes(source) {
+    var ids = (source.getAttribute("data-check") || "").split(",");
+    var list = [];
+    ids.forEach(function (id) {
+        var el = id ? document.getElementById(id) : null;
+        if (el) list.push(el);
+    });
+    return list;
+}
+
+// Aadhaar password/text toggle for eye button (works for both assistant and applicant Aadhaar fields)
+function toggleAadhaar(btn) {
+    if (!btn) return;
+    var group = btn.closest(".aadhaar-group");
+    var txt = group ? group.querySelector("input") : null;
+    if (!txt) return;
+
+    var icon = btn.querySelector("i");
+    if (txt.type === "password") {
+        txt.type = "text";
+        if (icon) {
+            icon.classList.remove("fa-eye");
+            icon.classList.add("fa-eye-slash");
+        }
+        btn.title = "आधार नंबर छुपाएं";
+        btn.setAttribute("aria-pressed", "true");
+    } else {
+        txt.type = "password";
+        if (icon) {
+            icon.classList.remove("fa-eye-slash");
+            icon.classList.add("fa-eye");
+        }
+        btn.title = "आधार नंबर देखें";
+        btn.setAttribute("aria-pressed", "false");
+    }
+}
+
+(function () {
+    "use strict";
+
+    var lastAsyncTarget = null;
+    var lastAsyncArg = "";
+    var SCROLL_STORAGE_KEY = "cmkamal_apply_scroll";
+    var postBackInFlight = false;
+    var tabCleared = false;
+    var tabLifecycleBound = false;
+
+    function markPostBackInFlight() {
+        postBackInFlight = true;
+    }
+
+    function sendTabClearBeacon() {
+        if (postBackInFlight || tabCleared) return;
+        var tabInput = document.getElementById("hdnApplyTabId");
+        var formEl = document.querySelector("[data-clear-tab-url]");
+        var tabId = tabInput ? (tabInput.value || "").trim() : "";
+        var clearUrl = formEl ? formEl.getAttribute("data-clear-tab-url") : "";
+        if (!tabId || !clearUrl) return;
+
+        tabCleared = true;
+        var payload = "tab=" + encodeURIComponent(tabId);
+        if (navigator.sendBeacon) {
+            try {
+                var blob = new Blob([payload], { type: "application/x-www-form-urlencoded; charset=UTF-8" });
+                if (navigator.sendBeacon(clearUrl, blob)) return;
+            } catch (err) { }
+        }
+        try {
+            fetch(clearUrl, {
+                method: "POST",
+                credentials: "same-origin",
+                keepalive: true,
+                headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
+                body: payload
+            });
+        } catch (err2) { }
+    }
+
+    function bindTabLifecycle() {
+        if (tabLifecycleBound) return;
+        tabLifecycleBound = true;
+
+        var form = ensureFormActionProtocol();
+        if (form) {
+            form.addEventListener("submit", function (e) {
+                if (e.defaultPrevented) return;
+                if (typeof window.Page_IsValid !== "undefined" && window.Page_IsValid === false) return;
+                markPostBackInFlight();
+            }, false);
+
+            if (typeof form.submit === "function" && !form.__kamalSubmitWrapped) {
+                var origFormSubmit = form.submit;
+                form.__kamalSubmitWrapped = true;
+                form.submit = function () {
+                    markPostBackInFlight();
+                    return origFormSubmit.apply(this, arguments);
+                };
+            }
+        }
+
+        if (typeof window.__doPostBack === "function" && !window.__kamalDoPostBackWrapped) {
+            var origDoPostBack = window.__doPostBack;
+            window.__kamalDoPostBackWrapped = true;
+            window.__doPostBack = function () {
+                markPostBackInFlight();
+                return origDoPostBack.apply(this, arguments);
+            };
+        }
+
+        window.addEventListener("pagehide", sendTabClearBeacon);
+        window.addEventListener("unload", sendTabClearBeacon);
+        window.addEventListener("pageshow", function (e) {
+            postBackInFlight = false;
+            if (e && e.persisted) {
+                window.location.reload();
+            }
+        });
+    }
+
+    function saveScrollToStorage() {
+        try {
+            sessionStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify({
+                x: window.scrollX || window.pageXOffset || 0,
+                y: window.scrollY || window.pageYOffset || 0
+            }));
+        } catch (err) { }
+    }
+
+    function restoreScrollFromStorage() {
+        try {
+            var raw = sessionStorage.getItem(SCROLL_STORAGE_KEY);
+            if (!raw) return false;
+            sessionStorage.removeItem(SCROLL_STORAGE_KEY);
+            var pos = JSON.parse(raw);
+            if (!pos) return false;
+            try {
+                window.scrollTo({ left: pos.x || 0, top: pos.y || 0, behavior: "instant" });
+            } catch (err2) {
+                window.scrollTo(pos.x || 0, pos.y || 0);
+            }
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function ensureFormActionProtocol() {
+        var form = document.getElementById("form1") || (document.forms && document.forms[0]);
+        if (!form) return null;
+        if (window.location && window.location.protocol === "https:" && form.action && /^http:\/\//i.test(form.action)) {
+            form.action = form.action.replace(/^http:\/\//i, "https://");
+        }
+        return form;
+    }
+
+    function setHiddenField(form, name, value) {
+        var el = form.querySelector('input[name="' + name + '"]');
+        if (!el) {
+            el = document.createElement("input");
+            el.type = "hidden";
+            el.name = name;
+            el.id = name;
+            form.appendChild(el);
+        }
+        el.value = value == null ? "" : String(value);
+    }
+
+    function submitFormPostBack(eventTarget, eventArgument) {
+        var form = ensureFormActionProtocol();
+        if (!form || !eventTarget) return;
+        markPostBackInFlight();
+        saveScrollToStorage();
+        setHiddenField(form, "__EVENTTARGET", eventTarget);
+        setHiddenField(form, "__EVENTARGUMENT", eventArgument || "");
+        HTMLFormElement.prototype.submit.call(form);
+    }
+
+    function triggerPostBackSafe(eventTarget, eventArgument) {
+        if (!eventTarget) return;
+        saveScrollToStorage();
+        ensureFormActionProtocol();
+        lastAsyncTarget = eventTarget;
+        lastAsyncArg = eventArgument || "";
+
+        if (typeof window.__doPostBack === "function") {
+            try {
+                window.__doPostBack(eventTarget, eventArgument || "");
+                return;
+            } catch (err) { }
+        }
+        submitFormPostBack(eventTarget, eventArgument || "");
+    }
+
+    function parseDoPostBackCall(code) {
+        if (!code) return null;
+        var m = /__doPostBack\(\s*\\?['"]([^'"]+)['"]\s*,\s*\\?['"]([^'"]*)['"]\s*\)/.exec(code);
+        if (!m) return null;
+        return {
+            target: (m[1] || "").replace(/\\+$/, ""),
+            arg: (m[2] || "").replace(/\\+$/, "")
+        };
+    }
+
+    function upgradeAutoPostBackRadios() {
+        document.querySelectorAll('#MainContent_pnlForm input[type="radio"]').forEach(function (radio) {
+            if (radio.getAttribute("data-pb-ready") === "1") return;
+            var onclickAttr = radio.getAttribute("onclick") || "";
+            var parsed = parseDoPostBackCall(onclickAttr);
+            if (!parsed) return;
+
+            radio.setAttribute("data-pb-ready", "1");
+            radio.setAttribute("data-pb-target", parsed.target);
+            radio.setAttribute("data-pb-arg", parsed.arg);
+            radio.removeAttribute("onclick");
+            radio.onclick = null;
+            radio.addEventListener("click", function () {
+                triggerPostBackSafe(parsed.target, parsed.arg);
+            });
+        });
+    }
+
+    function goToSection() {
+        var holder = document.querySelector("[data-focus-step]");
+        var id = holder ? holder.getAttribute("data-focus-step") : "";
+        if (!id) {
+            restoreScrollFromStorage();
+            return;
+        }
+        try { sessionStorage.removeItem(SCROLL_STORAGE_KEY); } catch (err) { }
+        var section = document.getElementById(id);
+        if (section && section.scrollIntoView) section.scrollIntoView({ block: "start" });
+    }
+
+    // Captcha / OTP box me sirf ank
+    function digitsOnly() {
+        document.querySelectorAll('input[inputmode="numeric"]').forEach(function (box) {
+            if (box.type === "password") return;   // Aadhaar box me space/hyphen ki chhoot
+            box.addEventListener("input", function () {
+                var clean = box.value.replace(/[^0-9]/g, "");
+                if (clean !== box.value) box.value = clean;
+            });
+        });
+    }
+
+    // Family ID ya sahayak verification na ho to neeche ka poora form band (server bhi band karta hai)
+    function lockForm() {
+        document.querySelectorAll('[data-locked="1"] input, [data-locked="1"] select, [data-locked="1"] textarea, [data-locked="1"] button')
+            .forEach(function (el) { el.disabled = true; });
+        document.querySelectorAll('[data-locked="1"] a').forEach(function (el) {
+            el.setAttribute("tabindex", "-1");
+            el.setAttribute("aria-disabled", "true");
+            el.addEventListener("click", function (e) { e.preventDefault(); });
+        });
+    }
+
+    // Voter ID radio toggle (EPIC input vs modal / Form-6 registration vs BLO alert)
+    function epicOptionToggle() {
+        var radios = document.querySelectorAll('#rblEpicAvailable input[type="radio"]');
+        var divEpic = document.getElementById("divEpic");
+        var divEpicExtraWrap = document.getElementById("divEpicExtraWrap");
+        var divRegistration = document.getElementById("divregistration");
+        var epicModalEl = document.getElementById("epicUploadModal");
+
+        if (!radios.length) return;
+
+        function showEpicModal() {
+            if (epicModalEl && window.bootstrap && bootstrap.Modal) {
+                bootstrap.Modal.getOrCreateInstance(epicModalEl).show();
+            }
+        }
+
+        function toggleEpicDiv(fromChange) {
+            var selected = document.querySelector('#rblEpicAvailable input[type="radio"]:checked');
+
+            if (divEpic) {
+                divEpic.classList.add("d-none");
+                divEpic.style.removeProperty("display");
+            }
+            if (divEpicExtraWrap) {
+                divEpicExtraWrap.classList.add("d-none");
+            }
+            if (divRegistration) {
+                divRegistration.classList.add("d-none");
+                divRegistration.style.removeProperty("display");
+            }
+
+            if (!selected) return;
+
+            if (selected.value === "Yes") {
+                if (divEpic) {
+                    divEpic.classList.remove("d-none");
+                    divEpic.style.setProperty("display", "flex", "important");
+                }
+                if (divEpicExtraWrap) {
+                    divEpicExtraWrap.classList.remove("d-none");
+                }
+            } else if (selected.value === "No") {
+                if (divRegistration) {
+                    divRegistration.classList.remove("d-none");
+                    divRegistration.style.setProperty("display", "flex", "important");
+                }
+                if (fromChange) {
+                    showEpicModal();
+                }
+            } else if (selected.value === "None") {
+                alert("कृपया मतदाता पहचान पत्र हेतु पंजीकरण कराने के लिए https://voters.eci.gov.in/ पोर्टल पर जाएँ अथवा संबंधित बूथ लेवल अधिकारी (BLO) से संपर्क करें। पंजीकरण पूर्ण होने के उपरांत प्राप्त पंजीकरण संख्या के माध्यम से पुनः आवेदन करें।");
+                window.location.href = "../Default.aspx";
+            }
+        }
+
+        radios.forEach(function (radio) {
+            radio.addEventListener("change", function () { toggleEpicDiv(true); });
+        });
+
+        toggleEpicDiv(false);
+
+        if (epicModalEl && epicModalEl.getAttribute("data-auto-open") === "1") {
+            showEpicModal();
+        }
+    }
+
+    function setFieldFeedback(inputEl, msgEl, state, text) {
+        if (!inputEl) return;
+        inputEl.classList.remove("is-valid", "is-invalid");
+        if (state === "error") inputEl.classList.add("is-invalid");
+        else if (state === "valid") inputEl.classList.add("is-valid");
+
+        if (!msgEl) return;
+        msgEl.classList.remove("d-none", "text-danger", "text-success");
+        if (!text || state === "none") {
+            msgEl.textContent = "";
+            msgEl.classList.add("d-none");
+            msgEl.style.display = "none";
+            return;
+        }
+        msgEl.textContent = text;
+        msgEl.classList.add(state === "valid" ? "text-success" : "text-danger");
+        msgEl.style.display = "block";
+    }
+
+    function validateMobilePair(primaryEl, confirmEl, primaryMsgEl, confirmMsgEl, isRequired, isChangeEvent, showRequiredError) {
+        if (!primaryEl || !confirmEl) return true;
+
+        var primary = (primaryEl.value || "").replace(/[^0-9]/g, "");
+        var confirm = (confirmEl.value || "").replace(/[^0-9]/g, "");
+        if (primary !== primaryEl.value) primaryEl.value = primary;
+        if (confirm !== confirmEl.value) confirmEl.value = confirm;
+
+        var validMobile = /^[6-9]\d{9}$/;
+
+        if (!primary && !confirm && !isRequired) {
+            setFieldFeedback(primaryEl, primaryMsgEl, "none", "");
+            setFieldFeedback(confirmEl, confirmMsgEl, "none", "");
+            return true;
+        }
+
+        var primaryOk = true;
+        if (!primary) {
+            if (isRequired && (showRequiredError || isChangeEvent)) {
+                setFieldFeedback(primaryEl, primaryMsgEl, "error", "आवेदिका का आधार में दर्ज मोबाइल नंबर दर्ज करना अनिवार्य है।");
+            } else if (!isRequired && confirm) {
+                setFieldFeedback(primaryEl, primaryMsgEl, "error", "कृपया पहले वैकल्पिक मोबाइल नंबर दर्ज करें।");
+            } else {
+                setFieldFeedback(primaryEl, primaryMsgEl, "none", "");
+            }
+            primaryOk = false;
+        } else if (!validMobile.test(primary)) {
+            if (primary.length === 10 || isChangeEvent || showRequiredError) {
+                setFieldFeedback(primaryEl, primaryMsgEl, "error", "कृपया 10 अंकों का मान्य मोबाइल नंबर दर्ज करें।");
+            } else {
+                setFieldFeedback(primaryEl, primaryMsgEl, "none", "");
+            }
+            primaryOk = false;
+        } else {
+            setFieldFeedback(primaryEl, primaryMsgEl, "valid", "");
+        }
+
+        if (!confirm) {
+            if ((isRequired && showRequiredError) || (!isRequired && primary && showRequiredError)) {
+                setFieldFeedback(confirmEl, confirmMsgEl, "error", isRequired
+                    ? "आवेदिका का आधार में दर्ज मोबाइल नंबर पुनः दर्ज करना अनिवार्य है।"
+                    : "कृपया वैकल्पिक मोबाइल नंबर पुनः दर्ज करें।");
+                return false;
+            }
+            setFieldFeedback(confirmEl, confirmMsgEl, "none", "");
+            return !isRequired && !primary;
+        }
+
+        if (confirm !== primary) {
+            setFieldFeedback(confirmEl, confirmMsgEl, "error", isRequired
+                ? "दोनों मोबाइल नंबर मेल नहीं खा रहे हैं। कृपया समान मोबाइल नंबर दर्ज करें।"
+                : "दोनों वैकल्पिक मोबाइल नंबर मेल नहीं खा रहे हैं।");
+            return false;
+        }
+
+        if (!validMobile.test(confirm)) {
+            if (confirm.length === 10 || isChangeEvent || showRequiredError) {
+                setFieldFeedback(confirmEl, confirmMsgEl, "error", "कृपया 10 अंकों का मान्य मोबाइल नंबर दर्ज करें।");
+            } else {
+                setFieldFeedback(confirmEl, confirmMsgEl, "none", "");
+            }
+            return false;
+        }
+
+        setFieldFeedback(confirmEl, confirmMsgEl, "valid", "दोनों मोबाइल नंबर मेल खा रहे हैं।");
+        return primaryOk;
+    }
+
+    var mobileMatchBound = false;
+
+    function bindMobileMatchValidation() {
+        if (!mobileMatchBound) {
+            mobileMatchBound = true;
+
+            document.addEventListener("input", function (e) {
+                var t = e.target;
+                if (!t) return;
+                if (t.matches('[id$="_txtConfirmMobile"], #txtConfirmMobile, [id$="_txtConfirmMobileReenter"], #txtConfirmMobileReenter')) {
+                    var p = document.querySelector('[id$="_txtConfirmMobile"], #txtConfirmMobile');
+                    var c = document.querySelector('[id$="_txtConfirmMobileReenter"], #txtConfirmMobileReenter');
+                    var pe = document.getElementById("errConfirmMobile");
+                    var ce = document.getElementById("errConfirmMobileMatch");
+                    validateMobilePair(p, c, pe, ce, true, false, false);
+                } else if (t.matches('[id$="_txtAltMobile"], #txtAltMobile, [id$="_txtAltMobileReenter"], #txtAltMobileReenter')) {
+                    var ap = document.querySelector('[id$="_txtAltMobile"], #txtAltMobile');
+                    var ac = document.querySelector('[id$="_txtAltMobileReenter"], #txtAltMobileReenter');
+                    var ape = document.getElementById("errAltMobile");
+                    var ace = document.getElementById("errAltMobileMatch");
+                    validateMobilePair(ap, ac, ape, ace, false, false, false);
+                }
+            });
+
+            document.addEventListener("change", function (e) {
+                var t = e.target;
+                if (!t) return;
+                if (t.matches('[id$="_txtConfirmMobile"], #txtConfirmMobile, [id$="_txtConfirmMobileReenter"], #txtConfirmMobileReenter')) {
+                    var p = document.querySelector('[id$="_txtConfirmMobile"], #txtConfirmMobile');
+                    var c = document.querySelector('[id$="_txtConfirmMobileReenter"], #txtConfirmMobileReenter');
+                    var pe = document.getElementById("errConfirmMobile");
+                    var ce = document.getElementById("errConfirmMobileMatch");
+                    var showReq = t.matches('[id$="_txtConfirmMobileReenter"], #txtConfirmMobileReenter') || (c && (c.value || "").length > 0);
+                    validateMobilePair(p, c, pe, ce, true, true, showReq);
+                } else if (t.matches('[id$="_txtAltMobile"], #txtAltMobile, [id$="_txtAltMobileReenter"], #txtAltMobileReenter')) {
+                    var ap = document.querySelector('[id$="_txtAltMobile"], #txtAltMobile');
+                    var ac = document.querySelector('[id$="_txtAltMobileReenter"], #txtAltMobileReenter');
+                    var ape = document.getElementById("errAltMobile");
+                    var ace = document.getElementById("errAltMobileMatch");
+                    validateMobilePair(ap, ac, ape, ace, false, true, false);
+                }
+            });
+        }
+    }
+
+    function bindCaptchaGuard() {
+        var verifyCaptchaBtn = document.querySelector('[id$="_btnVerifyCaptcha"], #btnVerifyCaptcha');
+        if (!verifyCaptchaBtn) return;
+
+        verifyCaptchaBtn.addEventListener("click", function (e) {
+            var p = document.querySelector('[id$="_txtConfirmMobile"], #txtConfirmMobile');
+            var c = document.querySelector('[id$="_txtConfirmMobileReenter"], #txtConfirmMobileReenter');
+            var pe = document.getElementById("errConfirmMobile");
+            var ce = document.getElementById("errConfirmMobileMatch");
+            if (p && c && !validateMobilePair(p, c, pe, ce, true, true, true)) {
+                var pVal = (p.value || "").trim();
+                var cVal = (c.value || "").trim();
+                var msg = !pVal
+                    ? "आवेदिका का आधार में दर्ज मोबाइल नंबर दर्ज करना अनिवार्य है।"
+                    : (!/^[6-9]\d{9}$/.test(pVal)
+                        ? "कृपया 10 अंकों का मान्य मोबाइल नंबर दर्ज करें।"
+                        : (!cVal
+                            ? "आवेदिका का आधार में दर्ज मोबाइल नंबर पुनः दर्ज करना अनिवार्य है।"
+                            : "दोनों मोबाइल नंबर मेल नहीं खा रहे हैं। कृपया समान मोबाइल नंबर दर्ज करें।"));
+                alert(msg);
+                (!pVal || !/^[6-9]\d{9}$/.test(pVal) ? p : c).focus();
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return false;
+            }
+
+            var ap = document.querySelector('[id$="_txtAltMobile"], #txtAltMobile');
+            var ac = document.querySelector('[id$="_txtAltMobileReenter"], #txtAltMobileReenter');
+            var ape = document.getElementById("errAltMobile");
+            var ace = document.getElementById("errAltMobileMatch");
+            if (ap && ac && ((ap.value || "").trim() || (ac.value || "").trim()) && !validateMobilePair(ap, ac, ape, ace, false, true, true)) {
+                alert("दोनों वैकल्पिक मोबाइल नंबर मान्य व समान होने चाहिए।");
+                ac.focus();
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return false;
+            }
+
+            var captchaBox = document.querySelector('[id$="_txtCaptcha"], #txtCaptcha');
+            if (!captchaBox) return;
+
+            var val = (captchaBox.value || "").trim();
+            if (!val) {
+                alert("कृपया कैप्चा दर्ज करें।");
+                captchaBox.focus();
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return false;
+            }
+            if (!/^\d+$/.test(val)) {
+                alert("कृपया सही कैप्चा उत्तर (अंक) दर्ज करें।");
+                captchaBox.focus();
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return false;
+            }
+        }, true);
+    }
+
+    var otpCaptchaBound = false;
+
+    function syncAllOtpCaptchaGates() {
+        if (typeof window.syncAllCaptchaGates === "function") {
+            window.syncAllCaptchaGates();
+        }
+    }
+
+    function bindOtpCaptchaGate() {
+        otpCaptchaBound = true;
+        syncAllOtpCaptchaGates();
+    }
+
+    var sdOutsideBound = false;
+
+    var DEV_CONS = {
+        "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n",
+        "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "n",
+        "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+        "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+        "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+        "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh", "ष": "sh", "स": "s", "ह": "h",
+        "क़": "k", "ख़": "kh", "ग़": "g", "ज़": "z", "ड़": "r", "ढ़": "rh", "फ़": "f", "य़": "y"
+    };
+    var DEV_VOWELS = {
+        "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
+        "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "ऑ": "o", "ऍ": "e"
+    };
+    var DEV_MATRAS = {
+        "ा": "a", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri",
+        "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॉ": "o", "ॅ": "e"
+    };
+    var DEV_MARKS = { "ं": "n", "ँ": "n", "ः": "h" };
+
+    function devanagariToLatin(str) {
+        var out = "";
+        var chars = (str || "").split("");
+        for (var i = 0; i < chars.length; i++) {
+            var ch = chars[i];
+            if (chars[i + 1] === "़" && DEV_CONS[ch + "़"]) {
+                ch = ch + "़";
+                i++;
+            }
+            if (DEV_CONS[ch]) {
+                out += DEV_CONS[ch];
+                var next = chars[i + 1];
+                if (next === "्") {
+                    i++;
+                } else if (DEV_MATRAS[next]) {
+                    out += DEV_MATRAS[next];
+                    i++;
+                } else if (next && (DEV_CONS[next] || DEV_VOWELS[next] || DEV_MARKS[next])) {
+                    out += "a";
+                }
+            } else if (DEV_VOWELS[ch]) {
+                out += DEV_VOWELS[ch];
+            } else if (DEV_MATRAS[ch]) {
+                out += DEV_MATRAS[ch];
+            } else if (DEV_MARKS[ch]) {
+                out += DEV_MARKS[ch];
+            } else if (ch !== "्" && ch !== "़") {
+                out += ch;
+            }
+        }
+        return out.toLowerCase();
+    }
+
+    function normalizePhonetic(s, dropSchwa) {
+        var r = (s || "").toLowerCase()
+            .replace(/aoo/g, "au")
+            .replace(/au|ou|ow/g, "o")
+            .replace(/eo/g, "ev")
+            .replace(/ck/g, "k").replace(/q/g, "k").replace(/x/g, "ks")
+            .replace(/ph/g, "f").replace(/w/g, "v").replace(/z/g, "j")
+            .replace(/ee/g, "i").replace(/oo/g, "u").replace(/aa/g, "a")
+            .replace(/ai|ei|ae/g, "e")
+            .replace(/([a-z])\1+/g, "$1");
+        if (dropSchwa) {
+            r = r.split(/\s+/).map(function (w) {
+                return w.length > 1 ? w.charAt(0) + w.slice(1).replace(/a/g, "") : w;
+            }).join(" ");
+        }
+        return r;
+    }
+
+    function phoneticSkeleton(s) {
+        var r = normalizePhonetic(s, false)
+            .replace(/kh/g, "k").replace(/gh/g, "g").replace(/chh/g, "ch")
+            .replace(/jh/g, "j").replace(/th/g, "t").replace(/dh/g, "d")
+            .replace(/bh/g, "b").replace(/sh/g, "s").replace(/rh/g, "r")
+            .replace(/h$/g, "")
+            .replace(/[^a-z0-9\s]/g, " ");
+        return r.split(/\s+/).map(function (w) {
+            if (!w) return "";
+            var head = w.charAt(0).replace(/[ei]/g, "i").replace(/[ou]/g, "u");
+            var rest = w.slice(1).replace(/[aeiouyh]/g, "").replace(/d/g, "r");
+            return (head + rest).replace(/([a-z])\1+/g, "$1");
+        }).filter(Boolean).join("");
+    }
+
+    function buildSearchIndex(text, extraSearch) {
+        var raw = (text || "").toLowerCase();
+        var extra = (extraSearch || "").toLowerCase();
+        var lat = devanagariToLatin(text);
+        var noSchwa = normalizePhonetic(lat, true);
+        return {
+            raw: raw,
+            extra: extra,
+            lat: lat,
+            noSchwa: noSchwa,
+            noSchwaJoin: noSchwa.replace(/\s+/g, ""),
+            skel: phoneticSkeleton(lat)
+        };
+    }
+
+    function matchesSearchIndex(idx, query) {
+        var q = (query || "").trim().toLowerCase();
+        if (!q) return true;
+        if (idx.raw.indexOf(q) !== -1 || (idx.extra && idx.extra.indexOf(q) !== -1)) return true;
+
+        var tokens = q.split(/\s+/).filter(Boolean);
+        for (var i = 0; i < tokens.length; i++) {
+            var tok = tokens[i];
+            var tNorm = normalizePhonetic(tok, true);
+            var ok = idx.raw.indexOf(tok) !== -1
+                || (idx.extra && idx.extra.indexOf(tok) !== -1)
+                || idx.lat.indexOf(tok) !== -1
+                || idx.noSchwa.indexOf(tNorm) !== -1
+                || idx.noSchwaJoin.indexOf(tNorm) !== -1;
+            if (!ok && tok.length >= 3) {
+                var tSkel = phoneticSkeleton(tok);
+                if (tSkel.length >= 2 && idx.skel.indexOf(tSkel) !== -1) ok = true;
+            }
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    function closeAllSearchDropdowns(exceptWrap) {
+        document.querySelectorAll(".sd-wrap.is-open").forEach(function (w) {
+            if (w !== exceptWrap) {
+                w.classList.remove("is-open", "is-up");
+                var t = w.querySelector(".sd-trigger");
+                if (t) t.setAttribute("aria-expanded", "false");
+            }
+        });
+    }
+
+    // Sabhi <select class="form-select"> par click-to-search dropdown
+    function initSearchableDropdowns() {
+        if (!sdOutsideBound) {
+            sdOutsideBound = true;
+            document.addEventListener("click", function (e) {
+                if (!e.target.closest(".sd-wrap")) {
+                    closeAllSearchDropdowns(null);
+                }
+            });
+        }
+
+        document.querySelectorAll("#MainContent_pnlForm select.form-select").forEach(function (select) {
+            var onchangeAttr = select.getAttribute("onchange") || "";
+            var pbParsed = parseDoPostBackCall(onchangeAttr);
+            if (pbParsed) {
+                select.setAttribute("data-pb-target", pbParsed.target);
+                select.setAttribute("data-pb-arg", pbParsed.arg);
+                select.removeAttribute("onchange");
+                select.onchange = null;
+            }
+            if (select.getAttribute("data-pb-bound") !== "1" && select.getAttribute("data-pb-target")) {
+                select.setAttribute("data-pb-bound", "1");
+                select.addEventListener("change", function () {
+                    var target = select.getAttribute("data-pb-target");
+                    if (target) {
+                        triggerPostBackSafe(target, select.getAttribute("data-pb-arg") || "");
+                    }
+                });
+            }
+
+            if (select.getAttribute("data-sd-ready") === "1" && select.parentElement && select.parentElement.classList.contains("sd-wrap")) {
+                return;
+            }
+
+            var isDisabled = select.disabled || !!select.closest("[disabled]") || !!select.closest('[data-locked="1"]');
+
+            var wrap = document.createElement("div");
+            wrap.className = "sd-wrap" + (isDisabled ? " is-disabled" : "");
+
+            select.parentNode.insertBefore(wrap, select);
+            wrap.appendChild(select);
+            select.classList.add("sd-native-select");
+            select.setAttribute("data-sd-ready", "1");
+            select.tabIndex = -1;
+            select.setAttribute("aria-hidden", "true");
+
+            var trigger = document.createElement("button");
+            trigger.type = "button";
+            trigger.className = "form-select sd-trigger";
+            trigger.disabled = isDisabled;
+            trigger.setAttribute("aria-haspopup", "listbox");
+            trigger.setAttribute("aria-expanded", "false");
+
+            var panel = document.createElement("div");
+            panel.className = "sd-panel";
+
+            var searchBox = document.createElement("div");
+            searchBox.className = "sd-search-box";
+            searchBox.innerHTML = '<i class="bi bi-search" aria-hidden="true"></i>';
+
+            var searchInput = document.createElement("input");
+            searchInput.type = "search";
+            searchInput.className = "form-control sd-search";
+            searchInput.placeholder = "खोजें...";
+            searchInput.autocomplete = "off";
+            searchInput.setAttribute("aria-label", "सूची में खोजें");
+            searchBox.appendChild(searchInput);
+
+            var list = document.createElement("ul");
+            list.className = "sd-list";
+            list.setAttribute("role", "listbox");
+
+            var emptyMsg = document.createElement("div");
+            emptyMsg.className = "sd-empty d-none";
+            emptyMsg.textContent = "कोई विकल्प नहीं मिला";
+
+            panel.appendChild(searchBox);
+            panel.appendChild(list);
+            panel.appendChild(emptyMsg);
+            wrap.appendChild(trigger);
+            wrap.appendChild(panel);
+
+            var activeIdx = -1;
+
+            function syncTriggerText() {
+                var opt = select.options[select.selectedIndex];
+                trigger.textContent = opt ? opt.text : "-- चयन करें --";
+            }
+
+            function getVisibleButtons() {
+                return Array.prototype.slice.call(list.querySelectorAll(".sd-item")).filter(function (btn) {
+                    return !btn.parentElement.classList.contains("d-none");
+                });
+            }
+
+            function setActiveButton(idx) {
+                var visible = getVisibleButtons();
+                visible.forEach(function (b) { b.classList.remove("is-active"); });
+                if (!visible.length) {
+                    activeIdx = -1;
+                    return;
+                }
+                if (idx < 0) idx = 0;
+                if (idx >= visible.length) idx = visible.length - 1;
+                activeIdx = idx;
+                visible[activeIdx].classList.add("is-active");
+                visible[activeIdx].scrollIntoView({ block: "nearest" });
+            }
+
+            function focusTriggerNoScroll() {
+                try {
+                    trigger.focus({ preventScroll: true });
+                } catch (err) {
+                    trigger.focus();
+                }
+            }
+
+            function chooseOption(value) {
+                var changed = select.value !== value;
+                select.value = value;
+                syncTriggerText();
+                wrap.classList.remove("is-open", "is-up");
+                trigger.setAttribute("aria-expanded", "false");
+                focusTriggerNoScroll();
+
+                if (changed) {
+                    if (typeof window.ValidatorOnChange === "function") {
+                        try { window.ValidatorOnChange({ srcElement: select }); } catch (err) { }
+                    }
+                    select.dispatchEvent(new Event("change", { bubbles: true }));
+                }
+            }
+
+            function buildList() {
+                list.innerHTML = "";
+                Array.prototype.forEach.call(select.options, function (opt) {
+                    var li = document.createElement("li");
+                    li.setAttribute("role", "presentation");
+
+                    var btn = document.createElement("button");
+                    btn.type = "button";
+                    btn.className = "sd-item" + (opt.value === select.value ? " is-selected" : "");
+                    btn.setAttribute("role", "option");
+                    btn.setAttribute("data-value", opt.value);
+                    btn.textContent = opt.text;
+                    btn._sdIndex = buildSearchIndex(opt.text, opt.getAttribute("data-search"));
+                    if (opt.disabled) btn.disabled = true;
+
+                    btn.addEventListener("click", function () {
+                        chooseOption(opt.value);
+                    });
+
+                    li.appendChild(btn);
+                    list.appendChild(li);
+                });
+            }
+
+            function filterList(query) {
+                var q = (query || "").trim().toLowerCase();
+                var visibleCount = 0;
+                Array.prototype.forEach.call(list.children, function (li) {
+                    var btn = li.firstElementChild;
+                    if (!btn) return;
+                    var idx = btn._sdIndex || (btn._sdIndex = buildSearchIndex(btn.textContent, ""));
+                    var match = !q || matchesSearchIndex(idx, q);
+                    li.classList.toggle("d-none", !match);
+                    if (match) visibleCount++;
+                });
+                emptyMsg.classList.toggle("d-none", visibleCount > 0);
+                activeIdx = -1;
+                if (visibleCount > 0 && q) setActiveButton(0);
+            }
+
+            function openPanel() {
+                if (trigger.disabled) return;
+                closeAllSearchDropdowns(wrap);
+                buildList();
+                searchInput.value = "";
+                filterList("");
+
+                var rect = wrap.getBoundingClientRect();
+                var openUp = (window.innerHeight - rect.bottom < 320) && (rect.top > 320);
+                wrap.classList.toggle("is-up", openUp);
+                wrap.classList.add("is-open");
+                trigger.setAttribute("aria-expanded", "true");
+
+                var selectedBtn = list.querySelector(".sd-item.is-selected");
+                if (selectedBtn && selectedBtn.scrollIntoView) {
+                    selectedBtn.scrollIntoView({ block: "nearest" });
+                }
+                setTimeout(function () { searchInput.focus(); }, 0);
+            }
+
+            function closePanel() {
+                wrap.classList.remove("is-open", "is-up");
+                trigger.setAttribute("aria-expanded", "false");
+            }
+
+            syncTriggerText();
+
+            trigger.addEventListener("click", function () {
+                if (wrap.classList.contains("is-open")) {
+                    closePanel();
+                } else {
+                    openPanel();
+                }
+            });
+
+            trigger.addEventListener("keydown", function (e) {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === " ") {
+                    e.preventDefault();
+                    openPanel();
+                }
+            });
+
+            searchInput.addEventListener("input", function () {
+                filterList(searchInput.value);
+            });
+
+            searchInput.addEventListener("keydown", function (e) {
+                if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setActiveButton(activeIdx + 1);
+                } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setActiveButton(activeIdx - 1);
+                } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    var visible = getVisibleButtons();
+                    var target = activeIdx >= 0 ? visible[activeIdx] : (visible.length === 1 ? visible[0] : null);
+                    if (target) chooseOption(target.getAttribute("data-value"));
+                } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    closePanel();
+                    trigger.focus();
+                }
+            });
+
+            select.addEventListener("focus", function () {
+                if (!trigger.disabled) focusTriggerNoScroll();
+            });
+        });
+    }
+
+    var epicDeclEventsBound = false;
+
+    function isEpicDeclarationSatisfied() {
+        var selected = document.querySelector('#rblEpicAvailable input[type="radio"]:checked');
+        if (selected && selected.value === "No") return true;
+
+        var selfChk = document.querySelector('[id$="_chkEpicSelfDecl"], #chkEpicSelfDecl');
+        if (selfChk) return !!selfChk.checked;
+
+        var asstChk = document.querySelector('[id$="_chkEpicAsstDecl"], #chkEpicAsstDecl');
+        if (asstChk) return !!asstChk.checked;
+
+        return false;
+    }
+
+    function syncStep4EpicDeclLock() {
+        var rbl = document.getElementById("rblEpicAvailable");
+        var step4 = document.getElementById("step4");
+        if (!rbl || !step4) return;
+
+        var step5 = document.getElementById("step5");
+        var sections = step5 ? [step4, step5] : [step4];
+        var unlocked = isEpicDeclarationSatisfied();
+        var outerLocked = !!document.querySelector('[id$="_pnlApplicant"][data-locked="1"], #pnlApplicant[data-locked="1"]');
+        var notice = document.getElementById("epicDeclLockNotice");
+
+        sections.forEach(function (sec) {
+            sec.querySelectorAll("input, select, textarea, button").forEach(function (el) {
+                if (el.closest(".sd-panel")) return;
+                if (el.id === "btnReset" || el.id === "btnSaveDraft" || (el.id && (el.id.slice(-9) === "_btnReset" || el.id.slice(-13) === "_btnSaveDraft"))) return;
+                if (!unlocked) {
+                    if (!el.disabled) {
+                        el.disabled = true;
+                        el.setAttribute("data-epic-disabled", "1");
+                    }
+                } else if (el.getAttribute("data-epic-disabled") === "1") {
+                    el.removeAttribute("data-epic-disabled");
+                    if (!el.closest('[data-locked="1"]')) {
+                        el.disabled = false;
+                    }
+                }
+            });
+
+            sec.querySelectorAll(".sd-wrap").forEach(function (wrap) {
+                var sel = wrap.querySelector("select");
+                var trig = wrap.querySelector(".sd-trigger");
+                var isDis = !sel || sel.disabled || !!wrap.closest('[data-locked="1"]');
+                wrap.classList.toggle("is-disabled", isDis);
+                if (trig) trig.disabled = isDis;
+            });
+        });
+
+        if (notice) {
+            notice.classList.toggle("d-none", unlocked || outerLocked);
+        }
+    }
+
+    function bindEpicDeclGate() {
+        if (!epicDeclEventsBound) {
+            epicDeclEventsBound = true;
+            document.addEventListener("change", function (e) {
+                var t = e.target;
+                if (!t) return;
+                if (t.matches('[id$="_chkEpicSelfDecl"], #chkEpicSelfDecl, [id$="_chkEpicAsstDecl"], #chkEpicAsstDecl') || t.closest("#rblEpicAvailable")) {
+                    syncStep4EpicDeclLock();
+                }
+            });
+        }
+        syncStep4EpicDeclLock();
+    }
+
+    var epicRangeEventsBound = false;
+
+    function validateEpicNumberLimit(inputEl, errId, maxVal, errMsg) {
+        if (!inputEl) return true;
+        var errEl = document.getElementById(errId);
+        var clean = (inputEl.value || "").replace(/[^0-9]/g, "");
+        if (clean !== inputEl.value) inputEl.value = clean;
+
+        if (!clean) {
+            if (errEl) errEl.classList.add("d-none");
+            inputEl.classList.remove("is-invalid");
+            return true;
+        }
+
+        var num = parseInt(clean, 10);
+        if (isNaN(num) || num > maxVal) {
+            if (errEl) {
+                errEl.textContent = errMsg;
+                errEl.classList.remove("d-none");
+            }
+            inputEl.classList.add("is-invalid");
+            return false;
+        }
+
+        if (errEl) errEl.classList.add("d-none");
+        inputEl.classList.remove("is-invalid");
+        return true;
+    }
+
+    function syncEpicBoothRangeUI() {
+        var boothEl = document.querySelector('[id$="_txtEpicBoothNo"], #txtEpicBoothNo');
+        var srEl = document.querySelector('[id$="_txtEpicVoterSerialNo"], #txtEpicVoterSerialNo');
+        validateEpicNumberLimit(boothEl, "errEpicBoothNo", 1500, "Part No (बूथ नंबर) 1500 से अधिक नहीं होना चाहिए।");
+        validateEpicNumberLimit(srEl, "errEpicVoterSerialNo", 2500, "Part Serial Number (वोटर लिस्ट में क्रमांक) 2500 से अधिक नहीं होना चाहिए।");
+    }
+
+    function bindEpicBoothRangeValidation() {
+        if (!epicRangeEventsBound) {
+            epicRangeEventsBound = true;
+            document.addEventListener("input", function (e) {
+                var t = e.target;
+                if (!t) return;
+                if (t.matches('[id$="_txtEpicBoothNo"], #txtEpicBoothNo')) {
+                    validateEpicNumberLimit(t, "errEpicBoothNo", 1500, "Part No (बूथ नंबर) 1500 से अधिक नहीं होना चाहिए।");
+                } else if (t.matches('[id$="_txtEpicVoterSerialNo"], #txtEpicVoterSerialNo')) {
+                    validateEpicNumberLimit(t, "errEpicVoterSerialNo", 2500, "Part Serial Number (वोटर लिस्ट में क्रमांक) 2500 से अधिक नहीं होना चाहिए।");
+                }
+            });
+            document.addEventListener("change", function (e) {
+                var t = e.target;
+                if (!t) return;
+                if (t.matches('[id$="_txtEpicBoothNo"], #txtEpicBoothNo, [id$="_txtEpicVoterSerialNo"], #txtEpicVoterSerialNo')) {
+                    syncEpicBoothRangeUI();
+                }
+            });
+        }
+        syncEpicBoothRangeUI();
+    }
+
+    var declNameBound = false;
+
+    function areAllDeclCheckboxesChecked() {
+        var boxes = document.querySelectorAll('[data-group="decl"] input[type="checkbox"]');
+        if (!boxes.length) return true;
+        for (var i = 0; i < boxes.length; i++) {
+            if (!boxes[i].checked) return false;
+        }
+        return true;
+    }
+
+    function getDeclErrorElement() {
+        var err = document.getElementById("errDeclCheckMsg");
+        if (err) return err;
+        var declList = document.querySelector(".declaration-list");
+        if (!declList || !declList.parentNode) return null;
+        err = document.createElement("div");
+        err.id = "errDeclCheckMsg";
+        err.className = "declaration-error d-none";
+        err.setAttribute("role", "alert");
+        err.textContent = "स्व-घोषणा के सभी चेक बॉक्स टिक होने के बाद ही आगे बढ़ें।";
+        declList.parentNode.insertBefore(err, declList.nextSibling);
+        return err;
+    }
+
+    function checkConfirmNameWithDeclarations(showErrorOnEmpty, scrollIfNeeded) {
+        var nameBox = document.querySelector('[id$="_txtConfirmName"], #txtConfirmName');
+        var err = getDeclErrorElement();
+        if (!nameBox || !err) return true;
+
+        var hasText = (nameBox.value || "").trim().length > 0;
+        var allChecked = areAllDeclCheckboxesChecked();
+
+        if (!allChecked && (hasText || showErrorOnEmpty)) {
+            err.textContent = "स्व-घोषणा के सभी चेक बॉक्स टिक होने के बाद ही आगे बढ़ें।";
+            err.classList.remove("d-none");
+            err.style.display = "block";
+            nameBox.classList.add("is-invalid");
+            if (scrollIfNeeded) {
+                var r = err.getBoundingClientRect();
+                if (r.top < 0 || r.bottom > window.innerHeight) {
+                    try { err.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (ex) { err.scrollIntoView(true); }
+                }
+            }
+            return false;
+        }
+
+        err.classList.add("d-none");
+        err.style.display = "none";
+        nameBox.classList.remove("is-invalid");
+        return true;
+    }
+
+    function bindConfirmNameDeclCheck() {
+        if (!declNameBound) {
+            declNameBound = true;
+            document.addEventListener("focusin", function (e) {
+                var t = e.target;
+                if (t && t.matches('[id$="_txtConfirmName"], #txtConfirmName')) {
+                    checkConfirmNameWithDeclarations(true, true);
+                }
+            });
+            document.addEventListener("input", function (e) {
+                var t = e.target;
+                if (t && t.matches('[id$="_txtConfirmName"], #txtConfirmName')) {
+                    checkConfirmNameWithDeclarations(true, false);
+                }
+            });
+            document.addEventListener("change", function (e) {
+                var t = e.target;
+                if (!t) return;
+                if (t.matches('[id$="_txtConfirmName"], #txtConfirmName')) {
+                    checkConfirmNameWithDeclarations(true, true);
+                } else if (t.closest('[data-group="decl"]')) {
+                    checkConfirmNameWithDeclarations(false, false);
+                }
+            });
+        }
+        checkConfirmNameWithDeclarations(false, false);
+    }
+
+    function init() {
+        ensureFormActionProtocol();
+        bindTabLifecycle();
+        lockForm();
+        goToSection();
+        digitsOnly();
+        epicOptionToggle();
+        bindMobileMatchValidation();
+        bindCaptchaGuard();
+        bindOtpCaptchaGate();
+        upgradeAutoPostBackRadios();
+        initSearchableDropdowns();
+        bindEpicDeclGate();
+        bindEpicBoothRangeValidation();
+        bindConfirmNameDeclCheck();
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", init);
+    } else {
+        init();
+    }
+
+    if (window.Sys && Sys.WebForms && Sys.WebForms.PageRequestManager) {
+        var prm = Sys.WebForms.PageRequestManager.getInstance();
+        var savedScroll = null;
+
+        prm.add_beginRequest(function (sender, args) {
+            postBackInFlight = false;
+            ensureFormActionProtocol();
+            var elem = args && args.get_postBackElement ? args.get_postBackElement() : null;
+            if (elem && elem.name) {
+                lastAsyncTarget = elem.name;
+                lastAsyncArg = "";
+            }
+            savedScroll = {
+                x: window.scrollX || window.pageXOffset || 0,
+                y: window.scrollY || window.pageYOffset || 0
+            };
+        });
+
+        prm.add_endRequest(function (sender, args) {
+            if (args && args.get_error && args.get_error()) {
+                args.set_errorHandled(true);
+                if (lastAsyncTarget) {
+                    var retryTarget = lastAsyncTarget;
+                    var retryArg = lastAsyncArg;
+                    lastAsyncTarget = null;
+                    lastAsyncArg = "";
+                    submitFormPostBack(retryTarget, retryArg);
+                    return;
+                }
+            }
+
+            lastAsyncTarget = null;
+            lastAsyncArg = "";
+            postBackInFlight = false;
+            ensureFormActionProtocol();
+            lockForm();
+            syncAllOtpCaptchaGates();
+            upgradeAutoPostBackRadios();
+            initSearchableDropdowns();
+            syncStep4EpicDeclLock();
+            syncEpicBoothRangeUI();
+            checkConfirmNameWithDeclarations(false, false);
+
+            if (savedScroll !== null) {
+                var sx = savedScroll.x;
+                var sy = savedScroll.y;
+                savedScroll = null;
+                try {
+                    window.scrollTo({ left: sx, top: sy, behavior: "instant" });
+                } catch (err) {
+                    window.scrollTo(sx, sy);
+                }
+            }
+        });
+    }
+})();

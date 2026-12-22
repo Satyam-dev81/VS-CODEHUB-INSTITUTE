@@ -1,0 +1,58 @@
+/* ===== Large phones (576px+) ===== */
+@media (max-width: 480px) {
+    .all-photo.\33 -photo {
+        position: static;
+    }
+
+    .all-photo.\31 -photo {
+        position: static;
+    }
+
+    header.mast {
+        height: auto;
+    }
+
+    .container.d-flex.flex-wrap.justify-content-between div a {
+        display: block;
+    }
+
+    .container.d-flex.flex-wrap.justify-content-between {
+        display: block !important;
+    }
+
+    .btn-saffron {
+        width: 100%;
+    }
+
+    .d-flex.gap-2.flex-wrap a.btn.btn-outline-secondary.btn-lg {
+        width: 100%;
+    }
+    header.mast {
+        display: flex;
+        flex-direction: column-reverse;
+    }
+}
+/* ===== Large phones (576px+) ===== */
+@media (min-width: 576px) {
+
+}
+
+/* ===== Tablets (768px+) ===== */
+@media (min-width: 768px) {
+
+}
+
+/* ===== Laptops (992px+) ===== */
+@media (min-width: 992px) {
+
+}
+
+/* ===== Desktops (1200px+) ===== */
+@media (min-width: 1200px) {
+
+}
+
+/* ===== Large screens (1400px+) ===== */
+@media (min-width: 1400px) {
+
+}
