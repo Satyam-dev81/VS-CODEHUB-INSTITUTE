@@ -74,19 +74,19 @@
   height: 100px;
   width: 100%;
   border: 2px solid red;
-  background-color:#EDF2ff;
+  background-color: #edf2ff;
   margin-top: 90px;
 }
-.main .content .fimg img{
+.main .content .fimg img {
   height: 100%;
   width: 30%;
 }
-.main .content .fimg .p4{
+.main .content .fimg .p4 {
   margin-top: -90px;
   margin-left: 160px;
   font-size: 25px;
 }
-.main .content .fimg .p4 span{
+.main .content .fimg .p4 span {
   font-size: 15px;
 }
 
@@ -113,9 +113,7 @@
   }
 }
 
-
 @media screen and (max-width: 768px) {
-
   body {
     margin: 0;
     padding: 0;
@@ -151,7 +149,7 @@
     box-sizing: border-box;
     border: 2px solid red;
     border-radius: 15px;
-    background: rgba(255,255,255,0.95);
+    background: rgba(255, 255, 255, 0.95);
   }
 
   .main .content .p1 {
@@ -225,7 +223,6 @@
 }
 
 @media screen and (max-width: 380px) {
-
   .main .content {
     padding: 15px 12px;
   }
